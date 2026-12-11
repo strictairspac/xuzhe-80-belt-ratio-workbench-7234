@@ -3,7 +3,8 @@ import { controls } from '../domain/controls'
 import { readState, writeState } from './storage'
 import { evaluate } from '../domain/analysis'
 import { validateFields } from './validation'
-import type { Item, Parameters, Role, Snapshot, State } from './types'
+import { findReplay, nextSeq } from './handoffs'
+import type { Handoff, Item, Parameters, Role, Snapshot, State } from './types'
 
 export function createWorkspace() {
   let current: State = readState() ?? { items: structuredClone(seedRecords), runs: [], handoffs: [], role: 'operator' }
@@ -58,13 +59,16 @@ export function createWorkspace() {
         return '演算未完成，请检查当前输入和参数。'
       }
     },
-    sign(runId: string, note: string) {
+    sign(runId: string, note: string, reviewer: string) {
       if (current.role !== 'reviewer') return '请切换到复核员后签发。'
-      if (!note.trim()) return '请填写交接说明。'
+      const cleanNote = note.trim()
+      if (!cleanNote) return '请填写交接说明。'
       if (!current.runs.some(run => run.id === runId)) return '这份演算记录已经不存在。'
-      if (current.handoffs.some(handoff => handoff.runId === runId)) return '这份记录已签发。'
-      const handoffs = [{ runId, at: new Date().toISOString(), note: note.trim() }, ...current.handoffs]
-      return commit({ ...current, handoffs })
+      // 同一位复核员重发同一句签语是重试：幂等返回，既不新增签条，也不改首讲口令。
+      if (findReplay(current.handoffs, runId, reviewer, cleanNote)) return ''
+      // 同一份演算允许多张签条同时留档；新签条插到头部，全局 seq 记录签发先后。
+      const handoff: Handoff = { runId, at: new Date().toISOString(), note: cleanNote, reviewer, seq: nextSeq(current.handoffs) }
+      return commit({ ...current, handoffs: [handoff, ...current.handoffs] })
     },
   }
 }

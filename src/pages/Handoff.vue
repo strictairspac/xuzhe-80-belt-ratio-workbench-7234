@@ -3,19 +3,37 @@ import { computed, ref } from 'vue'
 import { exportHandoff } from '../core/exports'
 import { meta, rowTime } from '../core/workspace'
 import { useWorkspace, workspace } from '../store'
+import { firstSlip, reviewerLabel, reviewerOptions, slipsForRun } from '../core/handoffs'
 import ResultPanel from '../components/ResultPanel.vue'
 import SectionHead from '../components/SectionHead.vue'
 
 const app = useWorkspace()
 const selected = ref('')
 const note = ref('')
+const reviewer = ref(reviewerOptions[0].value)
 const error = ref('')
+const info = ref('')
 const run = computed(() => app.state.runs.find(row => row.id === selected.value) ?? app.state.runs[0])
-const signed = computed(() => app.state.handoffs.find(item => item.runId === run.value?.id))
+const slips = computed(() => run.value ? slipsForRun(app.state.handoffs, run.value.id) : [])
+const canonical = computed(() => run.value ? firstSlip(app.state.handoffs, run.value.id) : undefined)
+
 function choose(id: string) {
   selected.value = id
   note.value = ''
   error.value = ''
+  info.value = ''
+}
+
+function submit() {
+  if (!run.value) return
+  const before = app.state.handoffs.length
+  error.value = workspace.sign(run.value.id, note.value, reviewer.value)
+  if (!error.value) {
+    info.value = app.state.handoffs.length === before
+      ? '同一句签语此前已留档，本次为重试：未新增签条，首讲口令保持不变。'
+      : '签条已留档。'
+    note.value = ''
+  }
 }
 </script>
 
@@ -30,15 +48,33 @@ function choose(id: string) {
           </button>
         </div></section>
         <section class="panel">
-          <div class="actions"><h2>交接凭证</h2><StatusPill :tone="signed ? 'good' : 'neutral'">{{ signed ? '已签发' : '待签发' }}</StatusPill></div>
-          <p v-if="signed" class="signed-note">{{ signed.note }}<br /><small>{{ rowTime(signed.at) }}</small></p>
-          <label v-else class="field"><span>交接说明</span><textarea v-model="note" rows="3" :disabled="app.state.role !== 'reviewer'" /></label>
+          <div class="actions"><h2>交接凭证</h2><StatusPill :tone="slips.length ? 'good' : 'neutral'">{{ slips.length ? '已签发' : '待签发' }}</StatusPill></div>
+          <div v-if="canonical" class="signed-note">
+            <strong>交接说明（首签原话）：</strong>{{ canonical.note }}
+            <br /><small>{{ reviewerLabel(canonical.reviewer) }} · {{ rowTime(canonical.at) }}</small>
+          </div>
+          <ul v-if="slips.length" class="slip-list">
+            <li v-for="slip in slips" :key="slip.seq" class="slip-row" :class="{ canonical: slip.seq === canonical?.seq }">
+              <span class="slip-meta">{{ reviewerLabel(slip.reviewer) }} · {{ rowTime(slip.at) }}<em v-if="slip.seq === canonical?.seq">首签·交接说明</em></span>
+              <span class="slip-note">{{ slip.note }}</span>
+            </li>
+          </ul>
+          <div v-if="app.state.role === 'reviewer'" class="form-grid">
+            <label class="field"><span>复核员</span>
+              <select v-model="reviewer">
+                <option v-for="option in reviewerOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+              </select>
+            </label>
+            <label class="field"><span>交接说明</span><textarea v-model="note" rows="3" /></label>
+          </div>
           <div class="actions action-row">
-            <AppButton v-if="!signed" primary :disabled="app.state.role !== 'reviewer'" @click="error = workspace.sign(run.id, note)">{{ meta.handoff }}</AppButton>
-            <AppButton :disabled="!signed || app.state.role === 'reader'" @click="exportHandoff(run, signed)">导出凭证</AppButton>
+            <AppButton v-if="app.state.role === 'reviewer'" primary :disabled="!note.trim()" @click="submit">{{ meta.handoff }}</AppButton>
+            <AppButton :disabled="!slips.length || app.state.role === 'reader'" @click="exportHandoff(run, app.state.handoffs)">导出凭证</AppButton>
           </div>
           <p v-if="error" class="feedback" role="alert">{{ error }}</p>
-          <p v-if="!signed && app.state.role !== 'reviewer'">请切换到复核员签发。</p>
+          <p v-if="info" class="feedback info" role="status">{{ info }}</p>
+          <p v-if="app.state.role !== 'reviewer'">请切换到复核员签发。</p>
+          <p v-else class="slip-hint">两位复核员可对同一份演算分别签发；同一位复核员重发同一句签语不会重复留档。</p>
         </section>
       </div>
       <ResultPanel :result="run.result" />
